@@ -154,6 +154,30 @@ jobs:
           if grep -aiqE "msvcp140|vcruntime140" "$exe"; then
             echo "::error::the exe needs the Visual C++ runtime (MSVCP140/VCRUNTIME140)"; exit 1; fi
 
+      # Rynuvo Setup (the source's apps/setup): Rynuvo's own installer window, carrying the NSIS
+      # installer just built and running it silently. It is both the download and the Windows
+      # update (installed apps run it with /UPDATE and it installs on its own), so it is signed
+      # for the updater like the NSIS installer was.
+      # Tags from before apps/setup existed: skipped, and the NSIS installer is published as before.
+      - name: Build Rynuvo Setup
+        if: matrix.os == 'windows-latest' && hashFiles('apps/setup/Cargo.toml') != ''
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+        run: |
+          r=target/${{ matrix.target }}/release
+          export RYNUVO_SETUP_PAYLOAD="$(cygpath -w "$PWD/$(ls $r/bundle/nsis/*-setup.exe | head -1)")"
+          export RYNUVO_SETUP_APP_EXE="$(cygpath -w "$PWD/$r/rynuvo-desktop.exe")"
+          log="$RUNNER_TEMP/setup.log"
+          if ! cargo build --release --target ${{ matrix.target }} -p rynuvo-setup > "$log" 2>&1; then
+            echo "::error::Rynuvo Setup failed to build. Full output is kept off this public log."
+            grep -E '^(error|Error)|^ *--> ' "$log" | head -40 || true
+            exit 1
+          fi
+          (cd apps/desktop && pnpm tauri signer sign "$(cygpath -w "$PWD/../../$r/rynuvo-setup.exe")" > "$log" 2>&1) || {
+            echo "::error::Signing Rynuvo Setup failed."; exit 1; }
+          ls -lh $r/rynuvo-setup.exe $r/rynuvo-setup.exe.sig
+
       - name: Collect installer and updater bundle
         run: |
           mkdir -p out
@@ -164,9 +188,15 @@ jobs:
             cp $b/macos/*.app.tar.gz "out/$name-mac.app.tar.gz"
             cp $b/macos/*.app.tar.gz.sig "out/$name-mac.app.tar.gz.sig"
           else
-            src=$(ls $b/nsis/*-setup.exe | head -1)
-            cp "$src" "out/$name-windows-setup.exe"
-            cp "$src.sig" "out/$name-windows-setup.exe.sig"
+            r=target/${{ matrix.target }}/release
+            if [ -f apps/setup/Cargo.toml ]; then
+              cp $r/rynuvo-setup.exe "out/$name-windows-setup.exe"
+              cp $r/rynuvo-setup.exe.sig "out/$name-windows-setup.exe.sig"
+            else
+              src=$(ls $b/nsis/*-setup.exe | head -1)
+              cp "$src" "out/$name-windows-setup.exe"
+              cp "$src.sig" "out/$name-windows-setup.exe.sig"
+            fi
           fi
           ls -lh out
 
